@@ -1,0 +1,1274 @@
+"""
+Ramdrone FreeCAD macro (clean rebuild)
+
+This macro rebuilds the vehicle from CSV sources with a conservative, robust
+geometry pipeline:
+- duct shell from revolved OML minus inner shell
+- explicit open annular inlet at the nose
+- centerbody from the centerbody radius column
+- bleed slots cut at the configured bleed ring station
+- conformal annular fuel tank package built from frustum-ring sections
+- fuel injector ring marker and datum planes
+
+Inputs (expected in CSV_DIR):
+- mould_lines_v3.csv
+- cad_master_table.csv
+"""
+
+import csv
+import math
+import os
+
+import FreeCAD as App  # type: ignore
+import Part  # type: ignore
+
+
+CSV_DIR = "/Users/ryland/ramjet/python/notebooks"
+DOC_NAME = "Ramdrone"
+
+# Keep current packaging scale target.
+CAD_TARGET_D_MAX_MM = None  # None -> use cad_master_table D_max directly
+
+# Geometry controls.
+DEFAULT_WALL_T_MM = 1.5
+INLET_CLEARANCE_MM = 2.0
+NOSE_OPEN_MARGIN_MM = 6.0
+INLET_TARGET_AREA_BASE_M2 = 0.006927807  # from held-geometry handoff baseline
+INLET_TARGET_AREA_FACTOR = 1.15  # conservative oversize; reduce toward 1.00 later
+INLET_TARGET_AREA_M2 = INLET_TARGET_AREA_BASE_M2 * INLET_TARGET_AREA_FACTOR
+INLET_XI = 0.5  # fallback lip schedule position in [0,1] between cowl_lip_x_min/max
+
+# Cowl actuation + guide controls.
+COWL_RAIL_COUNT = 2
+COWL_RAIL_WIDTH_MM = 7.0
+COWL_RAIL_HEIGHT_MM = 5.0
+COWL_RAIL_OFFSET_MM = 6.0
+COWL_STOP_THICK_MM = 4.0
+COWL_KEY_WIDTH_MM = 4.0
+COWL_KEY_HEIGHT_MM = 3.0
+COWL_KEY_LENGTH_MM = 10.0
+COWL_LINK_ROD_RADIUS_MM = 2.2
+COWL_SENSOR_BRACKET_W_MM = 16.0
+COWL_SENSOR_BRACKET_H_MM = 12.0
+COWL_SENSOR_BRACKET_T_MM = 3.0
+COWL_SENSOR_PIN_RADIUS_MM = 1.2
+COWL_INTERNAL_MECH_CLEAR_MM = 2.0
+COWL_BODY_RAIL_GAP_MM = 0.9
+COWL_AFT_DAMPER_PAD1_THICK_MM = 2.2
+COWL_AFT_DAMPER_PAD2_THICK_MM = 1.2
+
+# Fuel tank controls (single in-shell annular tank around combustor).
+TANK_X_START_MM = 900.0
+TANK_X_END_MM = 1300.0
+TANK_CLEARANCE_FROM_BODY_MM = 4.0
+TANK_INNER_WALL_MM = 2.0
+TANK_OUTER_WALL_MM = 2.0
+TANK_BULKHEAD_WALL_MM = 2.0
+TANK_ULLAGE_FRACTION = 0.08
+TANK_CORE_FLOW_RADIUS_MM = 55.0
+TANK_CORE_FLOW_MARGIN_MM = 2.0
+TANK_COMBUSTOR_GUARD_MM = 30.0
+TANK_TO_COMB_GAP_MM = 3.0
+
+# Combustor controls.
+COMB_CORE_CLEAR_MM = 2.0
+COMB_LINER_THICK_MM = 1.0
+SHOW_COMBUSTION_VOLUME = False
+COMB_GASPATH_RADIUS_FRAC = 0.72
+
+# Injector manifold controls.
+INJ_RING_RADIUS_OFFSET_MM = 6.0
+INJ_RING_TUBE_RADIUS_MM = 2.0
+INJ_PORT_COUNT = 16
+INJ_PORT_RADIUS_MM = 0.9
+INJ_PORT_LENGTH_MM = 9.0
+INJ_NOZZLE_RADIUS_MM = 0.6
+INJ_NOZZLE_LENGTH_MM = 4.0
+INJ_AZIMUTH_OFFSET_DEG = 0.0
+
+# Inlet centerbody support struts.
+STRUT_COUNT = 4  # use 3 or 4
+STRUT_CHORD_MM = 42.0
+STRUT_TC = 0.22
+STRUT_TAPER = 0.72
+STRUT_SWEEP_FRAC = 0.10
+STRUT_CORE_CLEAR_MM = 2.0
+STRUT_SHELL_CLEAR_MM = 2.0
+STRUT_ROOT_PAD_MM = 1.0
+STRUT_TIP_PAD_MM = 1.0
+STRUT_WIRE_PASSAGE_RADIUS_MM = 1.4
+STRUT_BOSS_RADIUS_MM = 4.2
+STRUT_BOSS_BORE_RADIUS_MM = 1.8
+STRUT_BOSS_LENGTH_MM = 4.0
+
+# Centerbody avionics packaging.
+CENTERBODY_WALL_MM = 1.6
+CENTERBODY_SPLIT_GAP_MM = 2.0
+CENTERBODY_NOSE_CARTRIDGE_LEN_MM = 150.0
+CENTERBODY_JOIN_FLANGE_W_MM = 5.0
+CENTERBODY_JOIN_FLANGE_T_MM = 2.2
+CENTERBODY_COMPONENT_CLEAR_MM = 1.2
+CENTERBODY_KEY_PIN_LEN_MM = 5.0
+CENTERBODY_KEY_SOCKET_LEN_MM = 6.0
+CENTERBODY_KEY_PIN_R1_MM = 1.8
+CENTERBODY_KEY_PIN_R2_MM = 1.3
+CENTERBODY_KEY_SOCKET_WALL_MM = 1.0
+CENTERBODY_KEY_RADIAL_FRAC = 0.62
+
+AV_FC_L_MM = 54.0
+AV_FC_W_MM = 22.0
+AV_FC_H_MM = 16.0
+AV_IMU_L_MM = 20.0
+AV_IMU_W_MM = 14.0
+AV_IMU_H_MM = 10.0
+AV_SENS_L_MM = 42.0
+AV_SENS_W_MM = 20.0
+AV_SENS_H_MM = 4.0
+AV_TLM_L_MM = 46.0
+AV_TLM_W_MM = 22.0
+AV_TLM_H_MM = 4.0
+AV_CONN_BULKHEAD_T_MM = 2.8
+AV_CONN_BULKHEAD_R_MM = 8.0
+
+# Fin controls.
+FIN_COUNT = 4
+FIN_ROOT_CHORD_MM = 180.0
+FIN_TIP_CHORD_MM = 72.0
+FIN_SPAN_MM = 138.0
+FIN_SWEEP_DEG = 40.0
+FIN_TC = 0.04
+FIN_X_LE_ROOT_MM = 1800.0
+FIN_CANT_DEG = 1.5
+FIN_ROLL_OFFSET_DEG = 45.0
+
+
+SPEC_STATIONS_M = [
+    ("Nose_tip", 0.000),
+    ("Cowl_fwd", 0.281),
+    ("Cowl_nom", 0.421),
+    ("Cowl_aft", 0.608),
+    ("Fuel_inj", 0.702),
+    ("Comb_start", 0.702),
+    ("Throat_in", 0.936),
+    ("Throat", 1.287),
+    ("Comb_end", 1.404),
+    ("Nozzle_in", 1.404),
+    ("Nozzle_exit", 1.989),
+    ("Aft_exit", 2.340),
+]
+
+
+def _m_to_mm(x_m):
+    return 1000.0 * float(x_m)
+
+
+def _read_master(path):
+    out = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            key = row.get("parameter", "").strip()
+            val = row.get("value", "").strip()
+            if not key:
+                continue
+            try:
+                out[key] = float(val)
+            except Exception:
+                continue
+    return out
+
+
+def _read_polylines(path):
+    rows = []
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            rows.append({k: float(v) for k, v in r.items()})
+    rows.sort(key=lambda rr: rr["x_mm"])
+    return rows
+
+
+def _scale_poly_radii(poly, target_d_max_mm):
+    if not poly:
+        return poly, 1.0
+    r_max = max(row.get("R_body_mm", 0.0) for row in poly)
+    if r_max <= 1e-9:
+        return poly, 1.0
+    s = (0.5 * float(target_d_max_mm)) / r_max
+    radial_keys = ["R_body_mm", "R_centerbody_mm", "R_bypass_in_mm"]
+    scaled = []
+    for row in poly:
+        r = dict(row)
+        for key in radial_keys:
+            if key in r:
+                r[key] = float(r[key]) * s
+        scaled.append(r)
+    return scaled, s
+
+
+def _scale_poly_axial(poly, target_x_end_mm):
+    if not poly:
+        return poly, 1.0
+    x_end = float(poly[-1].get("x_mm", 0.0))
+    if x_end <= 1e-9:
+        return poly, 1.0
+    s = float(target_x_end_mm) / x_end
+    scaled = []
+    for row in poly:
+        r = dict(row)
+        r["x_mm"] = float(r.get("x_mm", 0.0)) * s
+        scaled.append(r)
+    return scaled, s
+
+
+def _col_at(poly, xq, key):
+    if xq <= poly[0]["x_mm"]:
+        return poly[0].get(key, 0.0)
+    if xq >= poly[-1]["x_mm"]:
+        return poly[-1].get(key, 0.0)
+    for i in range(len(poly) - 1):
+        x0 = poly[i]["x_mm"]
+        x1 = poly[i + 1]["x_mm"]
+        if x0 <= xq <= x1 and x1 > x0:
+            t = (xq - x0) / (x1 - x0)
+            y0 = poly[i].get(key, 0.0)
+            y1 = poly[i + 1].get(key, 0.0)
+            return (1.0 - t) * y0 + t * y1
+    return poly[-1].get(key, 0.0)
+
+
+def _profile_wire(points_xy):
+    x_first = points_xy[0][0]
+    x_last = points_xy[-1][0]
+    pts = [App.Vector(x_first, 0, 0)]
+    for x, r in points_xy:
+        pts.append(App.Vector(x, 0, r))
+    pts.append(App.Vector(x_last, 0, 0))
+    pts.append(pts[0])
+
+    tol = 1e-7
+    clean = [pts[0]]
+    for p in pts[1:]:
+        q = clean[-1]
+        if abs(p.x - q.x) < tol and abs(p.y - q.y) < tol and abs(p.z - q.z) < tol:
+            continue
+        clean.append(p)
+
+    if (
+        abs(clean[0].x - clean[-1].x) >= tol
+        or abs(clean[0].y - clean[-1].y) >= tol
+        or abs(clean[0].z - clean[-1].z) >= tol
+    ):
+        clean.append(clean[0])
+
+    edges = [Part.LineSegment(clean[i], clean[i + 1]).toShape() for i in range(len(clean) - 1)]
+    return Part.Wire(edges)
+
+
+def _revolve(wire):
+    return wire.revolve(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 360.0)
+
+
+def _frustum_ring(r_out_a, r_out_b, r_in_a, r_in_b, x0, x1):
+    if x1 <= x0:
+        return None
+    r_out_a = max(float(r_out_a), 0.2)
+    r_out_b = max(float(r_out_b), 0.2)
+    r_in_a = max(float(r_in_a), 0.1)
+    r_in_b = max(float(r_in_b), 0.1)
+    if (r_out_a <= r_in_a + 0.05) or (r_out_b <= r_in_b + 0.05):
+        return None
+    outer = _revolve(_profile_wire([(x0, r_out_a), (x1, r_out_b)]))
+    inner = _revolve(_profile_wire([(x0, r_in_a), (x1, r_in_b)]))
+    return outer.cut(inner)
+
+
+def _add_solid(doc, name, shape, color=None, transparency=None):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    if obj.ViewObject is not None:
+        try:
+            if color is not None:
+                obj.ViewObject.ShapeColor = color
+            if transparency is not None:
+                obj.ViewObject.Transparency = int(transparency)
+        except Exception:
+            pass
+    return obj
+
+
+def _build_body_shell(poly, wall_t):
+    outer_pts = [(p["x_mm"], p["R_body_mm"]) for p in poly]
+    inner_pts = [(p["x_mm"], max(p["R_body_mm"] - wall_t, 0.2)) for p in poly]
+    outer = _revolve(_profile_wire(outer_pts))
+    inner = _revolve(_profile_wire(inner_pts))
+    return outer.cut(inner)
+
+
+def _build_centerbody(poly):
+    cb_pts = [(0.0, 0.0)]
+    for p in poly:
+        x = p["x_mm"]
+        r = max(p.get("R_centerbody_mm", 0.0), 0.0)
+        if r > 0.05:
+            cb_pts.append((x, r))
+
+    if len(cb_pts) < 3:
+        return None
+
+    clean = [cb_pts[0]]
+    last_x = cb_pts[0][0]
+    for x, r in cb_pts[1:]:
+        if x > last_x + 1e-6:
+            clean.append((x, r))
+            last_x = x
+
+    if len(clean) < 3:
+        return None
+
+    return _revolve(_profile_wire(clean))
+
+
+def _build_centerbody_hollow_avionics(doc, poly, wall_t):
+    outer = _build_centerbody(poly)
+    if outer is None:
+        return None
+
+    valid = [p for p in poly if p.get("R_centerbody_mm", 0.0) > 0.8]
+    if len(valid) < 4:
+        return None
+
+    x0 = valid[0]["x_mm"]
+    x1 = valid[-1]["x_mm"]
+    if x1 <= x0 + 30.0:
+        return None
+
+    x_split = x0 + 0.52 * (x1 - x0)
+    x_nose_end = min(x0 + CENTERBODY_NOSE_CARTRIDGE_LEN_MM, x_split - 30.0)
+    if x_nose_end <= x0 + 20.0:
+        x_nose_end = x0 + 0.30 * (x_split - x0)
+
+    inner_pts = [(x0, 0.0)]
+    last_x = x0
+    for p in poly:
+        x = p["x_mm"]
+        if not (x0 < x < x1):
+            continue
+        r_in = max(p.get("R_centerbody_mm", 0.0) - max(CENTERBODY_WALL_MM, wall_t), 0.0)
+        if r_in <= 0.15 or x <= last_x + 1e-6:
+            continue
+        inner_pts.append((x, r_in))
+        last_x = x
+    inner_pts.append((x1, 0.0))
+
+    hollow = outer
+    if len(inner_pts) >= 3:
+        try:
+            inner = _revolve(_profile_wire(inner_pts))
+            hollow = outer.cut(inner)
+        except Exception:
+            hollow = outer
+
+    r_bound = max(max(p.get("R_body_mm", 0.0) for p in poly) + 30.0, 20.0)
+    gap = max(CENTERBODY_SPLIT_GAP_MM, 0.2)
+
+    def _segment_shape(xa, xb):
+        if xb <= xa + 0.5:
+            return None
+        slab = Part.makeCylinder(r_bound, xb - xa, App.Vector(xa, 0, 0), App.Vector(1, 0, 0))
+        seg = hollow.common(slab)
+        return seg if seg.Volume > 1e-3 else None
+
+    nose_seg = _segment_shape(x0, x_nose_end - 0.5 * gap)
+    fwd_seg = _segment_shape(x_nose_end + 0.5 * gap, x_split - 0.5 * gap)
+    aft_seg = _segment_shape(x_split + 0.5 * gap, x1)
+
+    if nose_seg is not None:
+        _add_solid(doc, "CenterbodyNoseCartridge", nose_seg, color=(0.74, 0.78, 0.86))
+    if fwd_seg is not None:
+        _add_solid(doc, "CenterbodyForwardShell", fwd_seg, color=(0.56, 0.56, 0.60))
+    if aft_seg is not None:
+        _add_solid(doc, "CenterbodyAftShell", aft_seg, color=(0.53, 0.53, 0.58))
+
+    # Join flanges at cartridge interface and midsection split.
+    def _add_join_flange(name, x_face):
+        r_out = max(_col_at(poly, x_face, "R_centerbody_mm") - 0.2, 2.0)
+        r_in = max(r_out - CENTERBODY_JOIN_FLANGE_T_MM, 0.5)
+        flange = _frustum_ring(r_out, r_out, r_in, r_in, x_face, x_face + CENTERBODY_JOIN_FLANGE_W_MM)
+        if flange is not None:
+            _add_solid(doc, name, flange, color=(0.66, 0.66, 0.70))
+
+    _add_join_flange("CenterbodyJoinFlange_Nose", x_nose_end + 0.5 * gap)
+    _add_join_flange("CenterbodyJoinFlange_Mid", x_split + 0.5 * gap)
+
+    # Asymmetric alignment keys at the mid split (anti-rotation assembly indexing).
+    key_r_base = max(_col_at(poly, x_split, "R_centerbody_mm") - max(CENTERBODY_WALL_MM, wall_t), 3.0)
+    key_r = max(min(CENTERBODY_KEY_RADIAL_FRAC * key_r_base, key_r_base - 1.5), 1.2)
+    key_defs = [
+        ("A", 24.0, CENTERBODY_KEY_PIN_R1_MM),
+        ("B", 151.0, CENTERBODY_KEY_PIN_R2_MM),
+    ]
+    pin_len = max(CENTERBODY_KEY_PIN_LEN_MM, 1.0)
+    sock_len = max(CENTERBODY_KEY_SOCKET_LEN_MM, pin_len + 1.0)
+
+    for key_name, ang_deg, pin_r in key_defs:
+        ang = math.radians(ang_deg)
+        ky = key_r * math.cos(ang)
+        kz = key_r * math.sin(ang)
+
+        pin = Part.makeCylinder(
+            max(pin_r, 0.4),
+            pin_len,
+            App.Vector(x_split - 0.5 * gap - pin_len, ky, kz),
+            App.Vector(1, 0, 0),
+        )
+        _add_solid(doc, f"CenterbodyMidKeyPin_{key_name}", pin, color=(0.82, 0.78, 0.30))
+
+        sock_outer_r = max(pin_r + CENTERBODY_KEY_SOCKET_WALL_MM, pin_r + 0.4)
+        socket_outer = Part.makeCylinder(
+            sock_outer_r,
+            sock_len,
+            App.Vector(x_split + 0.5 * gap, ky, kz),
+            App.Vector(1, 0, 0),
+        )
+        socket_inner = Part.makeCylinder(
+            max(pin_r + 0.15, 0.5),
+            sock_len,
+            App.Vector(x_split + 0.5 * gap, ky, kz),
+            App.Vector(1, 0, 0),
+        )
+        try:
+            socket = socket_outer.cut(socket_inner)
+        except Exception:
+            socket = socket_outer
+        _add_solid(doc, f"CenterbodyMidKeySocket_{key_name}", socket, color=(0.68, 0.66, 0.42))
+
+    # Avionics blockout volumes inside the hollow bay.
+    bay_x0 = x_nose_end + 12.0
+    bay_x1 = x_split - 12.0
+    if bay_x1 > bay_x0 + 20.0:
+        items = [
+            ("FlightComputer", AV_FC_L_MM, AV_FC_W_MM, AV_FC_H_MM, (0.20, 0.75, 0.35)),
+            ("IMU", AV_IMU_L_MM, AV_IMU_W_MM, AV_IMU_H_MM, (0.95, 0.62, 0.18)),
+            ("SensorBoard", AV_SENS_L_MM, AV_SENS_W_MM, AV_SENS_H_MM, (0.25, 0.70, 0.95)),
+            ("TelemetryBoard", AV_TLM_L_MM, AV_TLM_W_MM, AV_TLM_H_MM, (0.85, 0.35, 0.80)),
+        ]
+
+        total_len = sum(i[1] for i in items) + 3.0 * (len(items) - 1)
+        span = bay_x1 - bay_x0
+        x_start = bay_x0 + max(0.0, 0.5 * (span - total_len))
+
+        x_cur = x_start
+        for name, l_mm, w_mm, h_mm, color in items:
+            xc = x_cur + 0.5 * l_mm
+            r_in = max(_col_at(poly, xc, "R_centerbody_mm") - max(CENTERBODY_WALL_MM, wall_t), 1.0)
+            half_diag = 0.5 * math.sqrt(w_mm * w_mm + h_mm * h_mm)
+            fit_scale = min(1.0, max((r_in - CENTERBODY_COMPONENT_CLEAR_MM) / max(half_diag, 1e-6), 0.25))
+            ww = w_mm * fit_scale
+            hh = h_mm * fit_scale
+
+            box = Part.makeBox(l_mm, ww, hh)
+            box.translate(App.Vector(x_cur, -0.5 * ww, -0.5 * hh))
+            _add_solid(doc, f"Avionics_{name}", box, color=color)
+            x_cur += l_mm + 3.0
+
+        # Small connector bulkhead near mid split.
+        x_conn = x_split - 8.0
+        r_conn = min(AV_CONN_BULKHEAD_R_MM, max(_col_at(poly, x_conn, "R_centerbody_mm") - max(CENTERBODY_WALL_MM, wall_t) - 0.8, 2.0))
+        conn = Part.makeCylinder(r_conn, AV_CONN_BULKHEAD_T_MM, App.Vector(x_conn - 0.5 * AV_CONN_BULKHEAD_T_MM, 0, 0), App.Vector(1, 0, 0))
+
+        # Four connector pass-through holes.
+        holes = []
+        for k in range(4):
+            ang = 2.0 * math.pi * float(k) / 4.0
+            rr = max(0.35 * r_conn, 0.8)
+            hy = rr * math.cos(ang)
+            hz = rr * math.sin(ang)
+            h = Part.makeCylinder(0.8, AV_CONN_BULKHEAD_T_MM + 0.8, App.Vector(x_conn - 0.5 * AV_CONN_BULKHEAD_T_MM - 0.4, hy, hz), App.Vector(1, 0, 0))
+            holes.append(h)
+
+        try:
+            conn_cut = conn.cut(holes[0].multiFuse(holes[1:])) if len(holes) > 1 else conn.cut(holes[0])
+        except Exception:
+            conn_cut = conn
+        _add_solid(doc, "Avionics_ConnectorBulkhead", conn_cut, color=(0.72, 0.72, 0.28))
+
+    return {
+        "x0": x0,
+        "x1": x1,
+        "x_split": x_split,
+        "x_nose_end": x_nose_end,
+    }
+
+
+def _build_inlet_passage(poly, wall_t, x0, x1):
+    xs = [x0] + [p["x_mm"] for p in poly if x0 < p["x_mm"] < x1] + [x1]
+    xs = sorted(set(xs))
+    parts = []
+    for i in range(len(xs) - 1):
+        xa = xs[i]
+        xb = xs[i + 1]
+        if xb <= xa:
+            continue
+        r_out_a = _col_at(poly, xa, "R_body_mm") - wall_t
+        r_out_b = _col_at(poly, xb, "R_body_mm") - wall_t
+        r_in_a = _col_at(poly, xa, "R_centerbody_mm") + INLET_CLEARANCE_MM
+        r_in_b = _col_at(poly, xb, "R_centerbody_mm") + INLET_CLEARANCE_MM
+        ring = _frustum_ring(r_out_a, r_out_b, r_in_a, r_in_b, xa, xb)
+        if ring is not None:
+            parts.append(ring)
+    if not parts:
+        return None
+    return Part.makeCompound(parts)
+
+
+def _build_inlet_opening_cut(poly, wall_t, x_open, lip_len_mm=120.0):
+    x0 = max(float(x_open), poly[0]["x_mm"])
+    x1 = min(x0 + max(float(lip_len_mm), 4.0), poly[-1]["x_mm"])
+    if x1 <= x0 + 1e-6:
+        return None
+
+    r_out_0 = _col_at(poly, x0, "R_body_mm") + NOSE_OPEN_MARGIN_MM
+    r_out_1 = _col_at(poly, x1, "R_body_mm") + NOSE_OPEN_MARGIN_MM
+    r_in_0 = _col_at(poly, x0, "R_centerbody_mm") + INLET_CLEARANCE_MM
+    r_in_1 = _col_at(poly, x1, "R_centerbody_mm") + INLET_CLEARANCE_MM
+    r_in_0 = max(r_in_0, 0.2)
+    r_in_1 = max(r_in_1, 0.2)
+
+    return _frustum_ring(r_out_0, r_out_1, r_in_0, r_in_1, x0, x1)
+
+
+def _build_cowl_actuation_system(
+    doc,
+    poly,
+    x_cowl_min,
+    x_cowl_max,
+    x_cowl_lip,
+    cowl_chord,
+    cowl_wall,
+    sealing_gap,
+):
+    x0 = max(min(float(x_cowl_lip), float(x_cowl_max)), float(x_cowl_min))
+    x1 = min(x0 + max(float(cowl_chord), 8.0), poly[-1]["x_mm"] - 2.0)
+    if x1 <= x0 + 2.0:
+        return None
+
+    def _rail_geom_at(xq):
+        xc = min(max(float(xq), poly[0]["x_mm"]), poly[-1]["x_mm"])
+        r_body = _col_at(poly, xc, "R_body_mm")
+        rail_h_loc = max(float(COWL_RAIL_HEIGHT_MM), 1.5)
+        rail_top_loc = r_body - COWL_BODY_RAIL_GAP_MM
+        rail_base_loc = max(rail_top_loc - rail_h_loc, 2.0)
+        key_base_loc = min(
+            rail_base_loc + max(0.2, 0.35 * rail_h_loc),
+            rail_top_loc - COWL_KEY_HEIGHT_MM - 0.1,
+        )
+        return rail_base_loc, rail_h_loc, key_base_loc
+
+    # Sliding cowl sleeve conforming to local body shape.
+    r_sleeve_in = _col_at(poly, x0, "R_body_mm") + max(float(sealing_gap), 0.2)
+    r_sleeve_out = r_sleeve_in + max(float(cowl_wall), 0.5)
+    xs_sleeve = [x0] + [p["x_mm"] for p in poly if x0 < p["x_mm"] < x1] + [x1]
+    xs_sleeve = sorted(set(xs_sleeve))
+    sleeve_parts = []
+    for i in range(len(xs_sleeve) - 1):
+        xa = xs_sleeve[i]
+        xb = xs_sleeve[i + 1]
+        if xb <= xa:
+            continue
+        r_in_a = _col_at(poly, xa, "R_body_mm") + max(float(sealing_gap), 0.2)
+        r_in_b = _col_at(poly, xb, "R_body_mm") + max(float(sealing_gap), 0.2)
+        wall_loc = max(float(cowl_wall), 0.5)
+        r_out_a = r_in_a + wall_loc
+        r_out_b = r_in_b + wall_loc
+        seg = _frustum_ring(r_out_a, r_out_b, r_in_a, r_in_b, xa, xb)
+        if seg is not None:
+            sleeve_parts.append(seg)
+    if sleeve_parts:
+        _add_solid(doc, "CowlSleeve", Part.makeCompound(sleeve_parts), color=(0.72, 0.78, 0.88))
+
+    # Guide rails and hard stops are kept inside the sleeve annulus.
+    rail_x0 = x_cowl_min - COWL_STOP_THICK_MM
+    rail_x1 = x_cowl_max + (x1 - x0) + COWL_STOP_THICK_MM
+    xs_rail = [rail_x0] + [p["x_mm"] for p in poly if rail_x0 < p["x_mm"] < rail_x1] + [rail_x1]
+    xs_rail = sorted(set(xs_rail))
+
+    for k in range(max(int(COWL_RAIL_COUNT), 1)):
+        theta = 2.0 * math.pi * k / max(int(COWL_RAIL_COUNT), 1)
+        rail_parts = []
+        for i in range(len(xs_rail) - 1):
+            xa = xs_rail[i]
+            xb = xs_rail[i + 1]
+            if xb <= xa:
+                continue
+            rail_base_r, rail_h, _ = _rail_geom_at(xa)
+            seg = Part.makeBox(max(xb - xa, 0.5), COWL_RAIL_WIDTH_MM, rail_h)
+            seg.translate(App.Vector(xa, -0.5 * COWL_RAIL_WIDTH_MM, rail_base_r))
+            rail_parts.append(seg)
+        if rail_parts:
+            rail = Part.makeCompound(rail_parts)
+            rail.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+            _add_solid(doc, f"CowlRail_{k + 1}", rail, color=(0.45, 0.45, 0.50))
+
+        # Sliding key on sleeve.
+        _, _, key_base_r = _rail_geom_at(x0 + 0.5 * (x1 - x0))
+        key = Part.makeBox(COWL_KEY_LENGTH_MM, COWL_KEY_WIDTH_MM, COWL_KEY_HEIGHT_MM)
+        key.translate(
+            App.Vector(
+                x0 + 0.5 * (x1 - x0) - 0.5 * COWL_KEY_LENGTH_MM,
+                -0.5 * COWL_KEY_WIDTH_MM,
+                key_base_r,
+            )
+        )
+        key.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+        _add_solid(doc, f"CowlKey_{k + 1}", key, color=(0.30, 0.30, 0.35))
+
+        # Rail-end stop tabs (fixed to structure) prevent sleeve over-travel.
+        stop_fwd_base_r, stop_fwd_h, _ = _rail_geom_at(x_cowl_min)
+        stop_fwd = Part.makeBox(COWL_STOP_THICK_MM, COWL_RAIL_WIDTH_MM + 0.6, stop_fwd_h + 0.8)
+        stop_fwd.translate(
+            App.Vector(
+                x_cowl_min - COWL_STOP_THICK_MM,
+                -0.5 * (COWL_RAIL_WIDTH_MM + 0.6),
+                stop_fwd_base_r - 0.2,
+            )
+        )
+        stop_fwd.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+        _add_solid(doc, f"CowlHardStop_Fwd_{k + 1}", stop_fwd, color=(0.78, 0.32, 0.20))
+
+        x_stop_aft = x_cowl_max + (x1 - x0)
+        stop_aft_base_r, stop_aft_h, _ = _rail_geom_at(x_stop_aft)
+        stop_aft = Part.makeBox(COWL_STOP_THICK_MM, COWL_RAIL_WIDTH_MM + 0.6, stop_aft_h + 0.8)
+        stop_aft.translate(
+            App.Vector(
+                x_stop_aft,
+                -0.5 * (COWL_RAIL_WIDTH_MM + 0.6),
+                stop_aft_base_r - 0.2,
+            )
+        )
+        stop_aft.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+        _add_solid(doc, f"CowlHardStop_AftBase_{k + 1}", stop_aft, color=(0.78, 0.32, 0.20))
+
+        # Two-stage compressive damper on the contact face of the aft stop.
+        pad1_w = COWL_RAIL_WIDTH_MM + 0.2
+        pad1_h = stop_aft_h + 0.4
+        pad1 = Part.makeBox(COWL_AFT_DAMPER_PAD1_THICK_MM, pad1_w, pad1_h)
+        pad1.translate(
+            App.Vector(
+                x_stop_aft - COWL_AFT_DAMPER_PAD1_THICK_MM,
+                -0.5 * pad1_w,
+                stop_aft_base_r,
+            )
+        )
+        pad1.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+        _add_solid(doc, f"CowlHardStop_AftDamper1_{k + 1}", pad1, color=(0.16, 0.16, 0.16))
+
+        pad2_w = COWL_RAIL_WIDTH_MM - 0.8
+        pad2_h = stop_aft_h - 0.8
+        if pad2_w > 0.5 and pad2_h > 0.5:
+            pad2 = Part.makeBox(COWL_AFT_DAMPER_PAD2_THICK_MM, pad2_w, pad2_h)
+            pad2.translate(
+                App.Vector(
+                    x_stop_aft - COWL_AFT_DAMPER_PAD1_THICK_MM - COWL_AFT_DAMPER_PAD2_THICK_MM,
+                    -0.5 * pad2_w,
+                    stop_aft_base_r + 0.4,
+                )
+            )
+            pad2.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), math.degrees(theta))
+            _add_solid(doc, f"CowlHardStop_AftDamper2_{k + 1}", pad2, color=(0.08, 0.08, 0.08))
+
+    # Actuator linkage: body mount + rod + sleeve lug.
+    lug = Part.makeBox(12.0, 8.0, 6.0)
+    lug_x = x0 + 0.65 * (x1 - x0)
+    lug_base_r, _, _ = _rail_geom_at(lug_x)
+    lug.translate(App.Vector(lug_x - 6.0, -4.0, lug_base_r + 1.0))
+    _add_solid(doc, "CowlActuatorLug", lug, color=(0.88, 0.58, 0.20))
+
+    rod_x0 = max(x_cowl_min - 25.0, poly[0]["x_mm"] + 5.0)
+    rod_base_r0, _, _ = _rail_geom_at(rod_x0)
+    rod_base_r1, _, _ = _rail_geom_at(lug_x)
+    rod_start = App.Vector(rod_x0, 0.0, rod_base_r0 + 2.0)
+    rod_end = App.Vector(lug_x, 0.0, rod_base_r1 + 4.0)
+    rod_vec = App.Vector(rod_end.x - rod_start.x, rod_end.y - rod_start.y, rod_end.z - rod_start.z)
+    rod_len = math.sqrt(rod_vec.x * rod_vec.x + rod_vec.y * rod_vec.y + rod_vec.z * rod_vec.z)
+    if rod_len > 1e-6:
+        rod = Part.makeCylinder(COWL_LINK_ROD_RADIUS_MM, rod_len, rod_start, rod_vec)
+        _add_solid(doc, "CowlActuatorRod", rod, color=(0.22, 0.22, 0.26))
+
+    # Position sensor bracket and probe pin.
+    b_w = COWL_SENSOR_BRACKET_W_MM
+    b_h = COWL_SENSOR_BRACKET_H_MM
+    b_t = COWL_SENSOR_BRACKET_T_MM
+    bracket_x = max(x_cowl_min - 18.0, poly[0]["x_mm"] + 4.0)
+    bracket_base_r, _, _ = _rail_geom_at(bracket_x)
+    bracket = Part.makeBox(b_t, b_w, b_h)
+    bracket.translate(App.Vector(bracket_x, -0.5 * b_w, bracket_base_r - 0.5 * b_h + 1.0))
+    _add_solid(doc, "CowlSensorBracket", bracket, color=(0.26, 0.52, 0.30))
+
+    pin_len = max((x0 + 0.5 * (x1 - x0)) - (bracket_x + b_t), 2.0)
+    pin = Part.makeCylinder(COWL_SENSOR_PIN_RADIUS_MM, pin_len, App.Vector(bracket_x + b_t, 0.0, bracket_base_r + 1.5), App.Vector(1, 0, 0))
+    _add_solid(doc, "CowlSensorPin", pin, color=(0.22, 0.52, 0.28))
+
+    # Seal overlap band near sleeve aft end.
+    seal_x0 = max(x1 - 6.0, x0)
+    seal = _frustum_ring(r_sleeve_in + 0.8, r_sleeve_in + 0.8, r_sleeve_in, r_sleeve_in, seal_x0, x1)
+    if seal is not None:
+        _add_solid(doc, "CowlSealOverlap", seal, color=(0.10, 0.10, 0.10))
+
+    return {
+        "x0": x0,
+        "x1": x1,
+        "stroke": x_cowl_max - x_cowl_min,
+        "r_sleeve_in": r_sleeve_in,
+    }
+
+
+def _annulus_area_m2_at(poly, x_mm):
+    rb = _col_at(poly, x_mm, "R_body_mm")
+    rc = _col_at(poly, x_mm, "R_centerbody_mm") + INLET_CLEARANCE_MM
+    return math.pi * max(rb * rb - rc * rc, 0.0) / 1e6
+
+
+def _select_inlet_lip_x(poly, x_min_mm, x_max_mm):
+    x_min = max(float(x_min_mm), poly[0]["x_mm"])
+    x_max = min(float(x_max_mm), poly[-1]["x_mm"])
+    if x_max <= x_min:
+        return x_min, _annulus_area_m2_at(poly, x_min), False
+
+    target = INLET_TARGET_AREA_M2
+    if target is not None and target > 0.0:
+        xs = [x_min + (x_max - x_min) * i / 300.0 for i in range(301)]
+        for x in xs:
+            a = _annulus_area_m2_at(poly, x)
+            if a >= target:
+                return x, a, True
+        a_max = _annulus_area_m2_at(poly, x_max)
+        return x_max, a_max, False
+
+    xi = max(0.0, min(1.0, INLET_XI))
+    x = x_min + xi * (x_max - x_min)
+    return x, _annulus_area_m2_at(poly, x), True
+
+
+def _build_bleed_slot_tool(poly, x_slot, n_slots, slot_h, slot_len, wall_t):
+    r_body = _col_at(poly, x_slot, "R_body_mm")
+    axial = max(4.0, 0.6 * slot_len)
+    tangential = max(1.5, slot_len)
+    radial = max(1.0, wall_t + max(slot_h, 0.8) + 0.5)
+
+    tools = []
+    for k in range(max(int(n_slots), 1)):
+        theta = 360.0 * float(k) / float(max(int(n_slots), 1))
+        box = Part.makeBox(axial, tangential, radial)
+        box.translate(App.Vector(-0.5 * axial, -0.5 * tangential, r_body - wall_t - 0.5 * radial))
+        box.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), theta)
+        box.translate(App.Vector(x_slot, 0, 0))
+        tools.append(box)
+
+    if len(tools) == 1:
+        return tools[0]
+    return tools[0].multiFuse(tools[1:])
+
+
+def _combustor_outer_radius(poly, x, wall_t):
+    r_body = max(_col_at(poly, x, "R_body_mm"), 1.0)
+    r_body_in = max(r_body - wall_t, 1.0)
+    r_core = max(_col_at(poly, x, "R_centerbody_mm") + COMB_CORE_CLEAR_MM, 0.8)
+    r_pref = COMB_GASPATH_RADIUS_FRAC * r_body
+    r_min = r_core + COMB_LINER_THICK_MM + 1.0
+    r_out = min(max(r_pref, r_min), r_body_in)
+    return max(r_out, r_core + COMB_LINER_THICK_MM + 0.3)
+
+
+def _build_external_annular_tank(poly, x0, x1, x_comb_0, x_comb_1, wall_t):
+    # Single in-shell annular tank surrounding combustor, with a hard gap to flowpath.
+    xa_req = max(float(x0), float(x_comb_0) + TANK_COMBUSTOR_GUARD_MM)
+    xb_req = min(float(x1), float(x_comb_1) - TANK_COMBUSTOR_GUARD_MM)
+    xa = max(xa_req, poly[0]["x_mm"] + 5.0)
+    xb = min(xb_req, poly[-1]["x_mm"] - 5.0)
+    if xb <= xa + 30.0:
+        return None
+
+    xs = [xa] + [p["x_mm"] for p in poly if xa < p["x_mm"] < xb] + [xb]
+    xs = sorted(set(xs))
+    cavity_parts = []
+    shell_parts = []
+
+    r_in0 = None
+    r_out0 = None
+    r_in1 = None
+    r_out1 = None
+    r_in_min = 1e9
+    r_out_max = -1e9
+
+    for i in range(len(xs) - 1):
+        x_a = xs[i]
+        x_b = xs[i + 1]
+        if x_b <= x_a:
+            continue
+
+        rb_a = max(_col_at(poly, x_a, "R_body_mm") - wall_t, 1.0)
+        rb_b = max(_col_at(poly, x_b, "R_body_mm") - wall_t, 1.0)
+        rg_a = _combustor_outer_radius(poly, x_a, wall_t)
+        rg_b = _combustor_outer_radius(poly, x_b, wall_t)
+
+        r_tank_in_a = rg_a + TANK_TO_COMB_GAP_MM + TANK_INNER_WALL_MM
+        r_tank_in_b = rg_b + TANK_TO_COMB_GAP_MM + TANK_INNER_WALL_MM
+        r_tank_out_a = rb_a - TANK_CLEARANCE_FROM_BODY_MM - TANK_OUTER_WALL_MM
+        r_tank_out_b = rb_b - TANK_CLEARANCE_FROM_BODY_MM - TANK_OUTER_WALL_MM
+
+        cavity = _frustum_ring(r_tank_out_a, r_tank_out_b, r_tank_in_a, r_tank_in_b, x_a, x_b)
+        if cavity is None:
+            continue
+
+        shell = _frustum_ring(
+            r_tank_out_a + TANK_OUTER_WALL_MM,
+            r_tank_out_b + TANK_OUTER_WALL_MM,
+            max(r_tank_in_a - TANK_INNER_WALL_MM, 0.5),
+            max(r_tank_in_b - TANK_INNER_WALL_MM, 0.5),
+            x_a,
+            x_b,
+        )
+        if shell is None:
+            continue
+
+        cavity_parts.append(cavity)
+        shell_parts.append(shell)
+
+        if r_in0 is None:
+            r_in0 = r_tank_in_a
+            r_out0 = r_tank_out_a
+        r_in1 = r_tank_in_b
+        r_out1 = r_tank_out_b
+        r_in_min = min(r_in_min, r_tank_in_a, r_tank_in_b)
+        r_out_max = max(r_out_max, r_tank_out_a, r_tank_out_b)
+
+    if not cavity_parts or r_in0 is None or r_out0 is None or r_in1 is None or r_out1 is None:
+        return None
+
+    cavity = Part.makeCompound(cavity_parts)
+    shell = Part.makeCompound(shell_parts)
+
+    bw = max(TANK_BULKHEAD_WALL_MM, 0.5)
+    bh_fwd_o = Part.makeCylinder(r_out0 + TANK_OUTER_WALL_MM, bw, App.Vector(xa - bw, 0, 0), App.Vector(1, 0, 0))
+    bh_fwd_i = Part.makeCylinder(max(r_in0 - TANK_INNER_WALL_MM, 0.5), bw, App.Vector(xa - bw, 0, 0), App.Vector(1, 0, 0))
+    bh_aft_o = Part.makeCylinder(r_out1 + TANK_OUTER_WALL_MM, bw, App.Vector(xb, 0, 0), App.Vector(1, 0, 0))
+    bh_aft_i = Part.makeCylinder(max(r_in1 - TANK_INNER_WALL_MM, 0.5), bw, App.Vector(xb, 0, 0), App.Vector(1, 0, 0))
+
+    return {
+        "cavity": cavity,
+        "shell": shell,
+        "bulk_fwd": bh_fwd_o.cut(bh_fwd_i),
+        "bulk_aft": bh_aft_o.cut(bh_aft_i),
+        "x0": xa,
+        "x1": xb,
+        "r_in": r_in_min,
+        "r_out": r_out_max,
+    }
+
+
+def _build_combustor(poly, wall_t, x0, x1):
+    xs = [x0] + [p["x_mm"] for p in poly if x0 < p["x_mm"] < x1] + [x1]
+    xs = sorted(set(xs))
+    gas_parts = []
+    liner_parts = []
+
+    for i in range(len(xs) - 1):
+        xa = xs[i]
+        xb = xs[i + 1]
+        if xb <= xa:
+            continue
+
+        r_out_a = _combustor_outer_radius(poly, xa, wall_t)
+        r_out_b = _combustor_outer_radius(poly, xb, wall_t)
+        r_in_a = max(_col_at(poly, xa, "R_centerbody_mm") + COMB_CORE_CLEAR_MM, 0.8)
+        r_in_b = max(_col_at(poly, xb, "R_centerbody_mm") + COMB_CORE_CLEAR_MM, 0.8)
+
+        gas = _frustum_ring(r_out_a, r_out_b, r_in_a, r_in_b, xa, xb)
+        if gas is not None:
+            gas_parts.append(gas)
+
+        l_out_a = r_in_a + COMB_LINER_THICK_MM
+        l_out_b = r_in_b + COMB_LINER_THICK_MM
+        liner = _frustum_ring(l_out_a, l_out_b, r_in_a, r_in_b, xa, xb)
+        if liner is not None:
+            liner_parts.append(liner)
+
+    gas_shape = Part.makeCompound(gas_parts) if gas_parts else None
+    liner_shape = Part.makeCompound(liner_parts) if liner_parts else None
+    return gas_shape, liner_shape
+
+
+def _diamond_airfoil_wire(x_le, y, chord, thickness):
+    pts = [
+        App.Vector(x_le, y, 0.0),
+        App.Vector(x_le + 0.5 * chord, y, +0.5 * thickness),
+        App.Vector(x_le + chord, y, 0.0),
+        App.Vector(x_le + 0.5 * chord, y, -0.5 * thickness),
+        App.Vector(x_le, y, 0.0),
+    ]
+    edges = [Part.LineSegment(pts[i], pts[i + 1]).toShape() for i in range(4)]
+    return Part.Wire(edges)
+
+
+def _build_one_fin(r_root, x_le_root):
+    c_r = FIN_ROOT_CHORD_MM
+    c_t = FIN_TIP_CHORD_MM
+    span = FIN_SPAN_MM
+    t_r = FIN_TC * c_r
+    t_t = FIN_TC * c_t
+    sweep_dx = span * math.tan(math.radians(FIN_SWEEP_DEG))
+
+    root = _diamond_airfoil_wire(x_le_root, r_root, c_r, t_r)
+    tip = _diamond_airfoil_wire(x_le_root + sweep_dx, r_root + span, c_t, t_t)
+    return Part.makeLoft([root, tip], True, True)
+
+
+def _build_fins(doc, poly):
+    x_le = FIN_X_LE_ROOT_MM
+    r_root = _col_at(poly, x_le + 0.25 * FIN_ROOT_CHORD_MM, "R_body_mm")
+    base_fin = _build_one_fin(r_root, x_le)
+    x_qc = x_le + 0.25 * FIN_ROOT_CHORD_MM
+
+    for k in range(FIN_COUNT):
+        roll_deg = FIN_ROLL_OFFSET_DEG + 360.0 * float(k) / float(FIN_COUNT)
+        fin = base_fin.copy()
+        fin.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), roll_deg)
+
+        theta = math.radians(roll_deg)
+        cant_axis = App.Vector(0.0, math.cos(theta), math.sin(theta))
+        cant_center = App.Vector(x_qc, r_root * math.cos(theta), r_root * math.sin(theta))
+        fin.rotate(cant_center, cant_axis, FIN_CANT_DEG)
+
+        _add_solid(doc, f"Fin_{k + 1}", fin, color=(0.22, 0.46, 0.30))
+
+
+def _build_injector_manifold(doc, poly, x_inj, wall_t):
+    # Place manifold ring between duct inner wall and combustor liner.
+    r_body_in = max(_col_at(poly, x_inj, "R_body_mm") - wall_t, 2.0)
+    r_comb_out = _combustor_outer_radius(poly, x_inj, wall_t)
+    r_ring = min(r_body_in - INJ_RING_RADIUS_OFFSET_MM, r_comb_out + INJ_RING_RADIUS_OFFSET_MM)
+    r_ring = max(r_ring, r_comb_out + 2.0)
+
+    ring = Part.makeTorus(r_ring, INJ_RING_TUBE_RADIUS_MM)
+    ring.rotate(App.Vector(0, 0, 0), App.Vector(0, 1, 0), 90)
+    ring.translate(App.Vector(x_inj, 0, 0))
+    _add_solid(doc, "InjectorManifold_Ring", ring, color=(0.15, 0.55, 0.95))
+
+    ports = []
+    nozzles = []
+    n = max(int(INJ_PORT_COUNT), 1)
+    for k in range(n):
+        theta_deg = INJ_AZIMUTH_OFFSET_DEG + 360.0 * float(k) / float(n)
+        theta = math.radians(theta_deg)
+
+        # Feed port from manifold toward core.
+        y0 = r_ring * math.cos(theta)
+        z0 = r_ring * math.sin(theta)
+        dy = -math.cos(theta)
+        dz = -math.sin(theta)
+        p0 = App.Vector(x_inj - 0.5 * INJ_PORT_LENGTH_MM, y0, z0)
+        p1 = App.Vector(x_inj + 0.5 * INJ_PORT_LENGTH_MM, y0 + dy * INJ_PORT_LENGTH_MM, z0 + dz * INJ_PORT_LENGTH_MM)
+        port = Part.makeCylinder(INJ_PORT_RADIUS_MM, INJ_PORT_LENGTH_MM, p0, App.Vector(0, dy, dz))
+        ports.append(port)
+
+        # Injector nozzle at inner end with slight aft cant.
+        nlen = max(INJ_NOZZLE_LENGTH_MM, 1.0)
+        nx = 0.35
+        ny = dy
+        nz = dz
+        norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+        nx /= norm
+        ny /= norm
+        nz /= norm
+        pn = App.Vector(p1.x, p1.y, p1.z)
+        nozzle = Part.makeCylinder(INJ_NOZZLE_RADIUS_MM, nlen, pn, App.Vector(nx, ny, nz))
+        nozzles.append(nozzle)
+
+    if ports:
+        ports_shape = ports[0].multiFuse(ports[1:]) if len(ports) > 1 else ports[0]
+        _add_solid(doc, "InjectorManifold_Ports", ports_shape, color=(0.18, 0.65, 0.92))
+    if nozzles:
+        nozzles_shape = nozzles[0].multiFuse(nozzles[1:]) if len(nozzles) > 1 else nozzles[0]
+        _add_solid(doc, "InjectorManifold_Nozzles", nozzles_shape, color=(0.85, 0.35, 0.20))
+
+    return {
+        "x_inj": x_inj,
+        "r_ring": r_ring,
+        "n_ports": n,
+    }
+
+
+def _build_centerbody_support_struts(doc, poly, x_station, wall_t):
+    n = int(round(STRUT_COUNT))
+    n = max(3, min(4, n))
+
+    x_mid = min(max(float(x_station), poly[0]["x_mm"]), poly[-1]["x_mm"])
+    r_core = _col_at(poly, x_mid, "R_centerbody_mm") + STRUT_CORE_CLEAR_MM
+    r_shell_in = _col_at(poly, x_mid, "R_body_mm") - wall_t - STRUT_SHELL_CLEAR_MM
+    if r_shell_in <= r_core + 4.0:
+        return None
+
+    y_root = r_core + STRUT_ROOT_PAD_MM
+    y_tip = r_shell_in - STRUT_TIP_PAD_MM
+    span = y_tip - y_root
+    if span <= 3.0:
+        return None
+
+    chord_root = max(float(STRUT_CHORD_MM), 8.0)
+    chord_tip = max(chord_root * STRUT_TAPER, 4.0)
+    t_root = max(chord_root * STRUT_TC, 1.2)
+    t_tip = max(chord_tip * STRUT_TC, 0.9)
+    x_le_root = x_mid - 0.5 * chord_root
+    x_le_tip = x_le_root + STRUT_SWEEP_FRAC * chord_root
+
+    root_wire = _diamond_airfoil_wire(x_le_root, y_root, chord_root, t_root)
+    tip_wire = _diamond_airfoil_wire(x_le_tip, y_tip, chord_tip, t_tip)
+    base_strut = Part.makeLoft([root_wire, tip_wire], True, True)
+
+    if STRUT_WIRE_PASSAGE_RADIUS_MM > 0.0:
+        x_wire = x_le_root + 0.45 * chord_root
+        wire_len = max(span - 1.5, 0.5)
+        wire_start = App.Vector(x_wire, y_root + 0.75, 0.0)
+        wire_axis = App.Vector(0, 1, 0)
+        wire_bore = Part.makeCylinder(STRUT_WIRE_PASSAGE_RADIUS_MM, wire_len, wire_start, wire_axis)
+        try:
+            base_strut = base_strut.cut(wire_bore)
+        except Exception:
+            pass
+
+    boss_len = max(STRUT_BOSS_LENGTH_MM, 1.0)
+    boss_r = max(STRUT_BOSS_RADIUS_MM, 1.0)
+    boss_bore_r = max(min(STRUT_BOSS_BORE_RADIUS_MM, boss_r - 0.2), 0.2)
+    x_boss = x_le_root + 0.35 * chord_root
+
+    root_boss_o = Part.makeCylinder(boss_r, boss_len, App.Vector(x_boss, y_root - 0.5 * boss_len, 0.0), App.Vector(0, 1, 0))
+    root_boss_i = Part.makeCylinder(boss_bore_r, boss_len, App.Vector(x_boss, y_root - 0.5 * boss_len, 0.0), App.Vector(0, 1, 0))
+    root_boss = root_boss_o.cut(root_boss_i)
+
+    tip_boss_o = Part.makeCylinder(boss_r, boss_len, App.Vector(x_boss, y_tip - 0.5 * boss_len, 0.0), App.Vector(0, 1, 0))
+    tip_boss_i = Part.makeCylinder(boss_bore_r, boss_len, App.Vector(x_boss, y_tip - 0.5 * boss_len, 0.0), App.Vector(0, 1, 0))
+    tip_boss = tip_boss_o.cut(tip_boss_i)
+
+    for k in range(n):
+        theta = 360.0 * float(k) / float(n)
+        strut = base_strut.copy()
+        strut.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), theta)
+        _add_solid(doc, f"CenterbodyStrut_{k + 1}", strut, color=(0.64, 0.66, 0.70))
+
+        rb = root_boss.copy()
+        rb.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), theta)
+        _add_solid(doc, f"CenterbodyStrutRootBoss_{k + 1}", rb, color=(0.50, 0.52, 0.56))
+
+        tb = tip_boss.copy()
+        tb.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), theta)
+        _add_solid(doc, f"CenterbodyStrutShellBoss_{k + 1}", tb, color=(0.50, 0.52, 0.56))
+
+    return {
+        "x": x_mid,
+        "n": n,
+        "span": span,
+        "r_core": r_core,
+        "r_shell_in": r_shell_in,
+    }
+
+
+def _add_datums(doc, poly):
+    body_r_max = max(p["R_body_mm"] for p in poly)
+    for name, x_m in SPEC_STATIONS_M:
+        x = _m_to_mm(x_m)
+        plane = Part.makePlane(2.0 * body_r_max + 20.0, 2.0 * body_r_max + 20.0)
+        plane.translate(App.Vector(0, -body_r_max - 10.0, -body_r_max - 10.0))
+        plane.rotate(App.Vector(0, 0, 0), App.Vector(0, 1, 0), 90)
+        plane.translate(App.Vector(x, 0, 0))
+        _add_solid(doc, f"Datum_{name}", plane, color=(0.65, 0.65, 0.65), transparency=85)
+
+
+def build():
+    master = _read_master(os.path.join(CSV_DIR, "cad_master_table.csv"))
+    poly = _read_polylines(os.path.join(CSV_DIR, "mould_lines_v3.csv"))
+
+    x_exit = _m_to_mm(2.340)
+    d_max_master = float(master.get("D_max", 262.5))
+    d_max_target = d_max_master if CAD_TARGET_D_MAX_MM is None else CAD_TARGET_D_MAX_MM
+    poly, axial_scale = _scale_poly_axial(poly, x_exit)
+    poly, radial_scale = _scale_poly_radii(poly, d_max_target)
+
+    # Master-table x-stations come from the source axial basis; map them to the
+    # currently scaled polyline so feature placement remains physically aligned.
+    def _sx(x_mm):
+        return float(x_mm) * axial_scale
+
+    wall_t = float(master.get("wall thickness", DEFAULT_WALL_T_MM))
+    x_cowl_min = _sx(master.get("cowl_lip_x_min", 281.0))
+    x_cowl_max = _sx(master.get("cowl_lip_x_max", 608.0))
+    x_nose_open, a_open_m2, area_target_met = _select_inlet_lip_x(poly, x_cowl_min, x_cowl_max)
+    x_inlet_end = _sx(master.get("x_throat_in", 936.0))
+    cowl_chord = _sx(master.get("cowl chord", 35.0))
+    cowl_wall = float(master.get("cowl wall thickness", 2.5)) * radial_scale
+    cowl_gap = float(master.get("cowl sealing gap", 0.5)) * radial_scale
+
+    x_bleed = _sx(master.get("bleed slot ring x", 547.56))
+    n_slots = int(master.get("N_slots", 32.0))
+    slot_h = float(master.get("slot height", 0.8))
+    slot_l = float(master.get("slot length", 11.0))
+
+    x_fuel_inj = _sx(master.get("fuel inj ring x", 702.0))
+    x_comb_0 = _sx(master.get("comb zone x_lo", x_fuel_inj))
+    x_comb_1 = _sx(master.get("comb zone x_hi", x_inlet_end))
+
+    if DOC_NAME in App.listDocuments():
+        App.closeDocument(DOC_NAME)
+    doc = App.newDocument(DOC_NAME)
+
+    duct_shell = _build_body_shell(poly, wall_t)
+    shell_obj = _add_solid(doc, "DuctShell", duct_shell, color=(0.76, 0.76, 0.79))
+
+    try:
+        cb_stats = _build_centerbody_hollow_avionics(doc, poly, wall_t)
+        if cb_stats is not None:
+            App.Console.PrintMessage(
+                f"Centerbody avionics shell: x=[{cb_stats['x0']:.1f},{cb_stats['x1']:.1f}] mm, split={cb_stats['x_split']:.1f} mm, nose_cart_end={cb_stats['x_nose_end']:.1f} mm\\n"
+            )
+        else:
+            App.Console.PrintWarning("Centerbody avionics shell could not be generated; reverting to solid centerbody.\\n")
+            centerbody = _build_centerbody(poly)
+            if centerbody is not None:
+                _add_solid(doc, "Centerbody", centerbody, color=(0.56, 0.56, 0.60))
+    except Exception as e:
+        App.Console.PrintWarning(f"Centerbody avionics build failed: {e}\\n")
+        centerbody = _build_centerbody(poly)
+        if centerbody is not None:
+            _add_solid(doc, "Centerbody", centerbody, color=(0.56, 0.56, 0.60))
+
+    try:
+        x_strut = max(min(0.5 * (x_cowl_max + x_inlet_end), x_inlet_end - 8.0), x_cowl_max + 8.0)
+        strut_stats = _build_centerbody_support_struts(doc, poly, x_strut, wall_t)
+        if strut_stats is not None:
+            App.Console.PrintMessage(
+                f"Centerbody struts: x={strut_stats['x']:.1f} mm, N={strut_stats['n']}, span={strut_stats['span']:.1f} mm, r=[{strut_stats['r_core']:.1f},{strut_stats['r_shell_in']:.1f}] mm\\n"
+            )
+        else:
+            App.Console.PrintWarning("Centerbody struts could not be generated at selected inlet station.\\n")
+    except Exception as e:
+        App.Console.PrintWarning(f"Centerbody strut build failed: {e}\\n")
+
+    inlet_passage = _build_inlet_passage(poly, wall_t, 0.0, x_inlet_end)
+    if inlet_passage is not None:
+        _add_solid(doc, "InletPassageTool", inlet_passage, color=(0.30, 0.75, 0.90), transparency=78)
+
+    inlet_open_cut = _build_inlet_opening_cut(poly, wall_t, x_nose_open)
+    if inlet_open_cut is not None:
+        try:
+            # Cut only a short mouth opening at the lip station so forebody length remains intact.
+            shell_obj.Shape = shell_obj.Shape.cut(inlet_open_cut)
+        except Exception as e:
+            App.Console.PrintWarning(f"Inlet mouth cut failed: {e}\\n")
+
+    try:
+        cowl_stats = _build_cowl_actuation_system(
+            doc,
+            poly,
+            x_cowl_min,
+            x_cowl_max,
+            x_nose_open,
+            cowl_chord,
+            cowl_wall,
+            cowl_gap,
+        )
+        if cowl_stats is not None:
+            App.Console.PrintMessage(
+                f"Cowl actuation: x=[{cowl_stats['x0']:.1f},{cowl_stats['x1']:.1f}] mm, stroke={cowl_stats['stroke']:.1f} mm, R_in={cowl_stats['r_sleeve_in']:.2f} mm\\n"
+            )
+    except Exception as e:
+        App.Console.PrintWarning(f"Cowl actuation build failed: {e}\\n")
+
+    bleed_tool = _build_bleed_slot_tool(poly, x_bleed, n_slots, slot_h, slot_l, wall_t)
+    _add_solid(doc, "BleedSlotsTool", bleed_tool, color=(1.0, 0.55, 0.10), transparency=75)
+    try:
+        shell_obj.Shape = shell_obj.Shape.cut(bleed_tool)
+    except Exception as e:
+        App.Console.PrintWarning(f"Bleed slot cut failed: {e}\\n")
+
+    r_fuel = max(_col_at(poly, x_fuel_inj, "R_body_mm") - wall_t - 1.5, 1.0)
+    fuel_ring = Part.makeTorus(r_fuel, 1.0)
+    fuel_ring.rotate(App.Vector(0, 0, 0), App.Vector(0, 1, 0), 90)
+    fuel_ring.translate(App.Vector(x_fuel_inj, 0, 0))
+    _add_solid(doc, "FuelInjectionRing", fuel_ring, color=(0.86, 0.25, 0.52))
+
+    try:
+        inj_stats = _build_injector_manifold(doc, poly, x_fuel_inj, wall_t)
+        App.Console.PrintMessage(
+            f"Injector manifold: x={inj_stats['x_inj']:.1f} mm, R_ring={inj_stats['r_ring']:.2f} mm, ports={inj_stats['n_ports']}\n"
+        )
+    except Exception as e:
+        App.Console.PrintWarning(f"Injector manifold build failed: {e}\n")
+
+    if x_comb_1 > x_comb_0 + 5.0:
+        comb_gas, comb_liner = _build_combustor(poly, wall_t, x_comb_0, x_comb_1)
+        if comb_gas is not None and SHOW_COMBUSTION_VOLUME:
+            _add_solid(doc, "CombustionChamber", comb_gas, color=(0.92, 0.35, 0.25), transparency=70)
+        if comb_liner is not None:
+            _add_solid(doc, "CombustionLiner", comb_liner, color=(0.88, 0.70, 0.22))
+
+    tank = _build_external_annular_tank(poly, TANK_X_START_MM, TANK_X_END_MM, x_comb_0, x_comb_1, wall_t)
+    if tank is not None:
+        cavity_shape = tank["cavity"]
+        shell_shape = tank["shell"]
+        bulk_fwd = tank["bulk_fwd"]
+        bulk_aft = tank["bulk_aft"]
+        _add_solid(doc, "FuelTank_Cavity", cavity_shape, color=(0.20, 0.65, 0.95), transparency=65)
+        _add_solid(doc, "FuelTank_Shell", shell_shape, color=(0.95, 0.80, 0.20))
+        _add_solid(doc, "FuelTank_Bulkhead_Fwd", bulk_fwd, color=(0.92, 0.72, 0.18))
+        _add_solid(doc, "FuelTank_Bulkhead_Aft", bulk_aft, color=(0.92, 0.72, 0.18))
+
+        vol_gross_l = cavity_shape.Volume / 1.0e6
+        vol_usable_l = vol_gross_l * (1.0 - TANK_ULLAGE_FRACTION)
+        x_centroid = 0.5 * (tank["x0"] + tank["x1"])
+        marker = Part.makeSphere(4.0)
+        marker.translate(App.Vector(x_centroid, 0, 0))
+        _add_solid(doc, "FuelTank_Centroid", marker, color=(0.95, 0.25, 0.25))
+        App.Console.PrintMessage(
+            f"Fuel tank built (single annular in-shell): x=[{tank['x0']:.1f},{tank['x1']:.1f}] mm, r=[{tank['r_in']:.1f},{tank['r_out']:.1f}] mm, gross={vol_gross_l:.2f} L, usable={vol_usable_l:.2f} L\\n"
+        )
+    else:
+        App.Console.PrintWarning("Single annular in-shell fuel tank could not be generated in current bay without violating clearances.\\n")
+
+    try:
+        _build_fins(doc, poly)
+    except Exception as e:
+        App.Console.PrintWarning(f"Fin build failed: {e}\\n")
+
+    _add_datums(doc, poly)
+
+    doc.recompute()
+    try:
+        import FreeCADGui  # type: ignore
+
+        FreeCADGui.SendMsgToActiveView("ViewFit")
+        FreeCADGui.activeDocument().activeView().viewIsometric()
+    except Exception:
+        pass
+
+    r_lip = _col_at(poly, x_nose_open, "R_body_mm")
+    r_core = _col_at(poly, x_nose_open, "R_centerbody_mm") + INLET_CLEARANCE_MM
+    a_cap = math.pi * max(r_lip * r_lip - r_core * r_core, 0.0)
+
+    App.Console.PrintMessage(
+        f"Ramdrone rebuilt: x_exit={x_exit:.1f} mm, wall={wall_t:.2f} mm, axial_scale={axial_scale:.4f}, radial_scale={radial_scale:.4f}\\n"
+    )
+    App.Console.PrintMessage(
+        f"Dmax target: {d_max_target:.2f} mm (master D_max={d_max_master:.2f} mm, override={CAD_TARGET_D_MAX_MM})\\n"
+    )
+    App.Console.PrintMessage(
+        f"Inlet open station: x={x_nose_open:.1f} mm, inlet_end={x_inlet_end:.1f} mm, capture~{a_cap/1e6:.6f} m^2\\n"
+    )
+    if INLET_TARGET_AREA_M2 is not None:
+        App.Console.PrintMessage(
+            f"Inlet area target: target={INLET_TARGET_AREA_M2:.9f} m^2, achieved={a_open_m2:.9f} m^2, met={area_target_met}\\n"
+        )
+    App.Console.PrintMessage(
+        f"Bleed ring: x={x_bleed:.1f} mm, N={n_slots}, slot_h={slot_h:.2f} mm, slot_l={slot_l:.2f} mm\\n"
+    )
+
+
+if __name__ == "__main__":
+    build()

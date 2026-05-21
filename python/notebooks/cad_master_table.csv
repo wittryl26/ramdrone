@@ -1,0 +1,59 @@
+parameter,value,unit,note
+L_total,3042.0,mm,overall axial length
+D_max,262.5,mm,maximum body diameter
+R_nose_tip,12.0,mm,forebody apex
+x_nose_tip,0.0,mm,station
+R_nose_tip,12.0,mm,
+D_nose_tip,24.0,mm,
+x_cowl_lip,547.56,mm,station
+R_cowl_lip,103.5,mm,
+D_cowl_lip,207.0,mm,
+x_throat_in,1216.8,mm,station
+R_throat_in,73.14,mm,
+D_throat_in,146.28,mm,
+x_throat,1673.1,mm,station
+R_throat,69.0,mm,
+D_throat,138.0,mm,
+x_cyl_end,2281.5,mm,station
+R_cyl_end,80.009,mm,
+D_cyl_end,160.018,mm,
+x_exit,3042.0,mm,station
+R_exit,131.25,mm,
+D_exit,262.5,mm,
+forebody power n,0.55,-,r=R_l*(x/x_l)^n
+inlet ramp count,3.0,-,
+inlet ramp angle,8.0,deg,per ramp
+throat plateau x_lo,1305.969,mm,+/-2% A band
+throat plateau x_hi,1745.956,mm,
+throat plateau width,439.987,mm,
+nozzle power n,1.3,-,divergent power-law
+nozzle length,1296.044,mm,plateau_hi -> exit
+nozzle half-angle,2.75,deg,mean
+AR_exit,3.618,-,A_exit/A_throat
+sigma_nozzle,0.94,-,engine-model loss
+R_cb_max,51.75,mm,centerbody peak (at lip)
+R_cb / R_lip,0.5,-,centerbody radius ratio
+x_cb_end,1216.8,mm,spike vanishes here
+cowl_lip_x_min,365.04,mm,xi=0 fwd stop
+cowl_lip_x_max,790.92,mm,xi=1 aft stop
+cowl stroke,425.88,mm,actuator travel
+cowl chord,35.0,mm,ring axial length
+cowl wall thickness,2.5,mm,outer wall
+cowl LE radius,0.4,mm,leading-edge radius
+cowl sealing gap,0.5,mm,radial body<->cowl-inner
+actuator max speed,200.0,mm/s,
+actuator max force,1500.0,N,placeholder
+control rate,100.0,Hz,
+bleed slot ring x,547.56,mm,single ring inside band
+bleed manifold x_lo,243.36,mm,+/- w envelope
+bleed manifold x_hi,851.76,mm,
+N_slots,32.0,-,circumferential count
+slot height,0.8,mm,radial
+slot length,11.177,mm,circumferential per slot
+open-area fraction,0.55,-,circumferential
+A_bleed (target),33.249,cm^2,from beta * A_cap_max
+A_bleed (slots),2.861,cm^2,realised by N*h*l
+fuel inj ring x,912.6,mm,combustor inlet
+comb zone x_lo,912.6,mm,liner start
+comb zone x_hi,1825.2,mm,liner end
+wall thickness,1.5,mm,uniform skin

@@ -1,0 +1,72 @@
+{
+  "mission": {
+    "mass_kg": 40.07,
+    "dry_mass_kg": 20.6,
+    "fuel_mass_initial_kg": 19.47,
+    "cruise_mach": 2.3,
+    "cruise_alt_m": 8000.0,
+    "range_km": 150.0,
+    "endurance_min": 5.0,
+    "launch_method": "Ground-assisted / boosted",
+    "fuel_fraction": [
+      0.45,
+      0.52
+    ]
+  },
+  "atmo": {
+    "rho_kgpm3": 0.525,
+    "a_mps": 308.0,
+    "mu_kgpms": 1.5e-05,
+    "p_ambient_Pa": 36000.0,
+    "T_ambient_K": 236.0
+  },
+  "geom": {
+    "L_total_m": 2.34,
+    "L_nose_m": 0.416,
+    "L_inlet_m": 0.559,
+    "L_cyl_m": 0.65,
+    "L_nozzle_m": 0.715,
+    "L_spike_m": 0.494,
+    "D_max_m": 0.25,
+    "D_cyl_m": 0.16,
+    "D_throat_m": 0.138,
+    "D_exit_m": 0.25,
+    "R1_inlet_m": 0.125,
+    "R2_inlet_m": 0.073,
+    "R1_nozzle_m": 0.069,
+    "R2_nozzle_m": 0.125,
+    "R_base_m": 0.064
+  },
+  "aero": {
+    "Cd_baseline": 0.15,
+    "A_frontal_m2": 0.0491,
+    "transonic_k": 0.14,
+    "p_exit_Pa": 36000.0
+  },
+  "prop": {
+    "SFC_kg_per_Nhr": 1.5,
+    "LHV_J_per_kg": 43000000.0,
+    "eta_comb": 0.9,
+    "fuel_air_ratio": 0.03,
+    "inlet_eta_peak": 0.9,
+    "inlet_eta_k": 0.2,
+    "M_takeover": 0.5,
+    "T_boost_N": 4000.0,
+    "T_max_K": 2000.0,
+    "dP_comb": 0.07,
+    "A_throat_m2": 0.0,
+    "A_exit_m2": 0.0,
+    "spillage_k": 0.5,
+    "M_design_inlet": 1.8,
+    "alpha_inlet": 0.6,
+    "eta_match": 0.95,
+    "M_match_lo": 0.5,
+    "M_match_hi": 3.0
+  },
+  "const": {
+    "g_mps2": 9.81,
+    "gamma": 1.4,
+    "cp_J_per_kgK": 1005.0,
+    "R_J_per_kgK": 287.0
+  }
+}

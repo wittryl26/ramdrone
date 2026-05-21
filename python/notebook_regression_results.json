@@ -1,0 +1,188 @@
+[
+  {
+    "notebook": "notebooks/00_registry.ipynb",
+    "status": "PASS",
+    "seconds": 9.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/01_design_point.ipynb",
+    "status": "PASS",
+    "seconds": 3.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/02_mach_sweep.ipynb",
+    "status": "PASS",
+    "seconds": 3.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/03_dynamics_sim.ipynb",
+    "status": "PASS",
+    "seconds": 5.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/04_thrust_dynamics.ipynb",
+    "status": "PASS",
+    "seconds": 11.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/05_full_physics.ipynb",
+    "status": "PASS",
+    "seconds": 14.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/06_envelope.ipynb",
+    "status": "PASS",
+    "seconds": 4.8,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/07_matching.ipynb",
+    "status": "PASS",
+    "seconds": 5.1,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/08_unified.ipynb",
+    "status": "PASS",
+    "seconds": 10.1,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/09_inverse.ipynb",
+    "status": "PASS",
+    "seconds": 5.5,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/10_optimization.ipynb",
+    "status": "PASS",
+    "seconds": 96.6,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/11_design_space.ipynb",
+    "status": "PASS",
+    "seconds": 50.6,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/12_closure.ipynb",
+    "status": "PASS",
+    "seconds": 20.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/13_geometry_basis.ipynb",
+    "status": "PASS",
+    "seconds": 195.9,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/14_state_solver.ipynb",
+    "status": "PASS",
+    "seconds": 175.1,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/15_segments_internals.ipynb",
+    "status": "PASS",
+    "seconds": 5.3,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/16_vehicle_system.ipynb",
+    "status": "PASS",
+    "seconds": 5.0,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/17_sweeps_and_regen.ipynb",
+    "status": "PASS",
+    "seconds": 22.1,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/18_tuned_seed_capture_high_mach.ipynb",
+    "status": "PASS",
+    "seconds": 45.9,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/19_capture_bypass.ipynb",
+    "status": "PASS",
+    "seconds": 5.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/20_anchored_capture_calibration.ipynb",
+    "status": "PASS",
+    "seconds": 5.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/21_three_zone_thermal.ipynb",
+    "status": "PASS",
+    "seconds": 8.7,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/22_closure_audit.ipynb",
+    "status": "PASS",
+    "seconds": 5.6,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/23_translating_cowl.ipynb",
+    "status": "PASS",
+    "seconds": 6.2,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/24_geometry_rebalance.ipynb",
+    "status": "PASS",
+    "seconds": 8.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/25_tier25_envelope_and_losses.ipynb",
+    "status": "PASS",
+    "seconds": 5.0,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/26_cad_layout_and_2d_model.ipynb",
+    "status": "PASS",
+    "seconds": 5.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/27_stability_4surface_cp.ipynb",
+    "status": "PASS",
+    "seconds": 18.4,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/28_dynamic_envelope.ipynb",
+    "status": "PASS",
+    "seconds": 7.2,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/29_booster_sizing.ipynb",
+    "status": "PASS",
+    "seconds": 2.2,
+    "error": ""
+  },
+  {
+    "notebook": "notebooks/30_trajectory_sweep.ipynb",
+    "status": "PASS",
+    "seconds": 71.5,
+    "error": ""
+  }
+]

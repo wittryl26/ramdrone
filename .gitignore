@@ -1,0 +1,58 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editors / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Jupyter
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+.jupyter/
+
+# MATLAB / Simulink
+*.asv
+*.autosave
+*.mexa64
+*.mexmaci64
+*.mexmaca64
+*.mexw64
+slprj/
+sccprj/
+*.slxc
+octave-workspace
+
+# FreeCAD
+*.FCStd1
+*.FCBak
+
+# Build / cache artefacts
+*.log
+*.tmp
+.cache/

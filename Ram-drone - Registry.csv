@@ -1,0 +1,142 @@
+Global Constants,,
+L_total,1.8,[m] total vehicle length
+D_max,0.22,[m] maximum external diameter
+D_cyl,0.16,[m] cylinder / combustor diameter
+D_exit,0.18,[m] nozzle exit diameter
+,,
+rho,0.525,[kg/m^3] air density (~8 km)
+mu,1.50E-05,[kg/(m·s)] dynamic viscosity
+a,308,[m/s] speed of sound (~8 km)
+,,
+Derived Geometry,,
+R_max,D_max / 2,
+R_cyl,D_cyl / 2,
+R_exit,D_exit / 2,
+,,
+A_ref,π * (R_max)^2,reference frontal area
+,,
+Geometry Surface Parameters,,
+Length Parameters,,
+L_total,1.8,[m]
+L_nose,0.32,[m]
+L_inlet,0.43,[m]
+L_cyl,0.5,[m]
+L_nozzle,0.55,[m]
+L_spike,0.38,[m] (internal spike length)
+,,
+Check,,
+L_nose + L_inlet + L_cyl + L_nozzle,1.8,[m]
+,,
+Diameter / Radius Parameters,,
+D_max,0.22,
+D_cyl,0.16,
+D_throat,0.11,
+D_exit,0.18,
+R_nose,D_max / 2 = 0.11,
+R_cyl,D_cyl / 2 = 0.08,
+R1_inlet,0.11,inlet entrance
+R2_inlet,0.08,inlet exit
+R1_nozzle,0.055,throat radius
+R2_nozzle,0.095,exit radius
+R_base,0.05,spike base radiu
+,,
+Slant Lengths,,
+Lslant_inlet,sqrt((R1_inlet − R2_inlet)^2 + L_inlet^2),Inlet (frustum)
+Lslant_spike,sqrt(R_base^2 + L_spike^2),Spike (cone)
+Lslant_nozzle,sqrt((R1_nozzle − R2_nozzle)^2 + L_nozzle^2),Nozzle (frustum)
+,,
+Surface Areas,,
+S_cyl,π · D_cyl · L_cyl,
+S_nose,π · R_nose · sqrt(R_nose^2 + L_nose^2),
+S_inlet_outer,π · (R1_inlet + R2_inlet) · Lslant_inlet,
+S_spike,π · R_base · Lslant_spike,
+S_inlet,S_inlet_outer + S_spike,
+S_nozzle,π · (R1_nozzle + R2_nozzle) · Lslant_nozzle,
+,,
+Total Wetted Area,,
+S_wet,S_nose + S_inlet + S_cyl + S_nozzle,
+,,
+Station Variable,,
+"x ∈ [0, L_total]",,position along vehicle
+,,
+Diameter Function D(x),,
+Nose: 0 → 0.32,,
+D(x),D_max * (x / 0.32)^0.5,
+Inlet: 0.32 → 0.75,,
+D(x),D_max - (D_max - D_cyl) * ((x - 0.32) / 0.43),
+Body: 0.75 → 1.25,,
+D(x),D_cyl,
+Nozzle: 1.25 → 1.8,,
+D(x),D_cyl + (D_exit - D_cyl) * ((x - 1.25) / 0.55),
+,,
+Cross-sectional Area,,
+A_actual(x),π * (D(x)/2)^2,
+,,
+Smoothed Area Function,,
+Smoothstep helper:,,
+s,,normalized position
+f(s),3s^2 − 2s^3,
+Piecewise smooth envelope:,,
+Region 1 (0 → 0.75),,
+s1,x / 0.75,
+A_smooth(x),A_max * f(s1),
+Region 2 (0.75 → 1.8),,
+s2,(x - 0.75) / (1.05),
+A_smooth(x),A_max − (A_max − A_exit) * f(s2),
+Where:,,
+A_max,π*(D_max/2)^2,
+A_exit,π*(D_exit/2)^2,
+,,
+Area Deviation,,
+ΔA(x),|A_actual(x) − A_smooth(x)|,
+Integrated metrics,,
+ΔA_index,∫ ΔA(x) dx,Σ(ΔA_i · Δx)
+A_total,∫ A_actual(x) dx,Σ(A_actual_i · Δx)
+,,
+Smoothness Factor,,
+S,1 − (ΔA_index / A_total),
+S,"clamp(S, 0.5, 1.0)",
+,,
+Slenderness Ratio,,
+LD,L_total / D_max,
+,,
+Transonic Width Parameter,,
+σ,0.14 * sqrt(LD) * S,
+,,
+Transonic Drag Peak,,
+ΔCd_max,0.25 / LD,
+,,
+Transonic Drag Function,,
+Cd_transonic(M),ΔCd_max * exp(-((M − 1)^2 / σ^2)),
+,,
+Velocity,,
+V,M * a,
+,,
+Reynolds Number,,
+Re,(rho * V * L_total) / mu,
+,,
+Skin Friction Coefficient,,
+Cf,0.455 / (log10(Re)^2.58),
+,,
+Friction Drag Coefficient,,
+Cd_friction,Cf * (S_wet / A_ref),
+,,
+Wave Drag,,
+Cd_wave,4 / (LD^2),
+,,
+Total Drag Coefficient,,
+Cd_total,Cd_friction + Cd_wave + Cd_transonic,
+,,
+Drag Force,,
+Drag,0.5 * rho * V^2 * Cd_total * A_ref,
+,,
+Thrust Required,,
+T_required,Drag,steady flight assumption
+,,
+Power Required,,
+Power,Drag * V,
+,,
+Base Drag (optional),,
+Cd_base,(P_ambient − P_exit) / (0.5 * rho * V^2),
+P_ambient,"36,000",Pa
+P_exit,P_ambient,initial assumption
